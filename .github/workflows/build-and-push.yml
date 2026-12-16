@@ -2,22 +2,67 @@ name: Build and push sim image
 
 on:
   schedule:
-    - cron: "0 4 * * *"
+    - cron: "*/30 * * * *"
   workflow_dispatch:
+    inputs:
+      force:
+        description: "Forza la build anche se il commit è già buildato"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
   packages: write
 
+env:
+  IMAGE: ghcr.io/${{ github.repository_owner }}/wowsims-forever
+
 jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      build: ${{ steps.check.outputs.build }}
+      sha: ${{ steps.check.outputs.sha }}
+      short: ${{ steps.check.outputs.short }}
+    steps:
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Check upstream commit
+        id: check
+        env:
+          FORCE: ${{ inputs.force }}
+        run: |
+          SHA=$(git ls-remote https://github.com/wowsims/forever refs/heads/master | cut -f1)
+          if [ -z "$SHA" ]; then
+            echo "Impossibile leggere lo SHA upstream" >&2
+            exit 1
+          fi
+          SHORT=${SHA:0:12}
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+          echo "short=$SHORT" >> "$GITHUB_OUTPUT"
+          if [ "$FORCE" != "true" ] && docker buildx imagetools inspect "$IMAGE:sha-$SHORT" >/dev/null 2>&1; then
+            echo "Commit $SHORT già buildato, salto."
+            echo "build=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "Nuovo commit $SHORT, build in corso."
+            echo "build=true" >> "$GITHUB_OUTPUT"
+          fi
+
   build-and-push:
+    needs: check
+    if: needs.check.outputs.build == 'true'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout wowsims/forever
         uses: actions/checkout@v4
         with:
           repository: wowsims/forever
-          ref: master
+          ref: ${{ needs.check.outputs.sha }}
 
       - name: Log in to GHCR
         uses: docker/login-action@v3
@@ -33,4 +78,8 @@ jobs:
           file: Dockerfile
           target: prod
           push: true
-          tags: ghcr.io/${{ github.repository_owner }}/wowsims-forever:latest
+          tags: |
+            ${{ env.IMAGE }}:latest
+            ${{ env.IMAGE }}:sha-${{ needs.check.outputs.short }}
+          provenance: false
+          sbom: false
