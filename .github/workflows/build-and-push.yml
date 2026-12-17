@@ -74,15 +74,19 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Build and push
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          file: Dockerfile
-          target: prod
-          push: true
-          tags: |
-            ${{ env.IMAGE }}:latest
-            ${{ env.IMAGE }}:sha-${{ needs.check.outputs.short }}
-          provenance: false
-          sbom: false
+      - name: Build single-arch amd64 image and create OCI index
+        run: |
+          AMD64_TAG="${{ env.IMAGE }}:amd64-${{ needs.check.outputs.short }}"
+          docker buildx build \
+            --platform linux/amd64 \
+            --target prod \
+            --provenance=false \
+            --sbom=false \
+            -t "$AMD64_TAG" \
+            --push \
+            .
+
+          docker buildx imagetools create \
+            -t "${{ env.IMAGE }}:latest" \
+            -t "${{ env.IMAGE }}:sha-${{ needs.check.outputs.short }}" \
+            "$AMD64_TAG"
